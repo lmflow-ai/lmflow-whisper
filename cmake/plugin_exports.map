@@ -1,0 +1,8 @@
+{
+  global:
+    lmflow_kernel_plugin_abi_version;
+    lmflow_kernel_plugin_core_abi_version;
+    lmflow_kernel_plugin_register;
+  local:
+    *;
+};

@@ -82,6 +82,20 @@ target_link_libraries(lmflow_whisper PRIVATE
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
   target_compile_options(lmflow_whisper PRIVATE -Wall -Wextra -Werror)
 endif()
+# Seal plugin DSO exports to the 3 Plugin ABI v3 entry points so internal ggml/whisper
+# symbols cannot collide when loaded alongside lmflow-llama or other GGML plugins.
+if(UNIX AND NOT APPLE)
+  target_link_options(lmflow_whisper PRIVATE
+    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/plugin_exports.map"
+    "-Wl,--exclude-libs,ALL"
+  )
+elseif(APPLE)
+  target_link_options(lmflow_whisper PRIVATE
+    "-Wl,-exported_symbol,_lmflow_kernel_plugin_abi_version"
+    "-Wl,-exported_symbol,_lmflow_kernel_plugin_core_abi_version"
+    "-Wl,-exported_symbol,_lmflow_kernel_plugin_register"
+  )
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

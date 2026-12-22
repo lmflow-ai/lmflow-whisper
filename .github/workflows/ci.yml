@@ -63,15 +63,39 @@ jobs:
             | tar -xz -C .cache/lmflow-sdk --strip-components=1
           .cache/lmflow-sdk/bin/lmflow --version
 
-      - name: Configure and build plugin + C++ tests
+      - name: Configure and build portable plugin + C++ tests
         shell: bash
         run: |
           set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            EXTRA_ARGS+=(
+              -DGGML_NATIVE=OFF
+              -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+              -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF -DGGML_AVX_VNNI=OFF
+            )
+          else
+            EXTRA_ARGS+=(-DGGML_NATIVE=OFF)
+          fi
           cmake -S . -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$PWD/.cache/lmflow-sdk" \
-            -DWHISPER_SOURCE_DIR="$PWD/.cache/whisper.cpp"
+            -DWHISPER_SOURCE_DIR="$PWD/.cache/whisper.cpp" \
+            "${EXTRA_ARGS[@]}"
           cmake --build build --parallel
+
+      - name: Verify sealed Plugin ABI v3 symbol exports (zero ggml/whisper leaks)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            EXPORTS=$(nm -D --defined-only build/liblmflow_whisper.so | awk '{print $3}' | sort)
+          else
+            EXPORTS=$(nm -gU build/liblmflow_whisper.dylib | awk '{print $3}' | sed 's/^_//' | sort)
+          fi
+          echo "$EXPORTS"
+          COUNT=$(echo "$EXPORTS" | wc -l | tr -d ' ')
+          test "$COUNT" -eq 3
 
       - name: Run KernelRunner + Graph::Reset() + CLI contract & pipeline CTests
         shell: bash
