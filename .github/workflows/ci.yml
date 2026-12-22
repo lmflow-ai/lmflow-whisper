@@ -29,10 +29,10 @@ jobs:
         include:
           - name: linux-x86_64 (LMFlow SDK + whisper.cpp)
             os: ubuntu-24.04
-            lmflow_asset: lmflow-${LMFLOW_TAG}-linux-x86_64.tar.gz
+            lmflow_platform: linux-x86_64
           - name: macos-arm64 (LMFlow SDK + whisper.cpp)
             os: macos-15
-            lmflow_asset: lmflow-${LMFLOW_TAG}-macos-arm64.tar.gz
+            lmflow_platform: macos-arm64
 
     steps:
       - uses: actions/checkout@v4
@@ -57,8 +57,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ASSET="${{ matrix.lmflow_asset }}"
-          ASSET="${ASSET//\${LMFLOW_TAG}/${LMFLOW_TAG}}"
+          ASSET="lmflow-${LMFLOW_TAG}-${{ matrix.lmflow_platform }}.tar.gz"
           mkdir -p .cache/lmflow-sdk
           curl -fsSL "https://github.com/${LMFLOW_REPO}/releases/download/${LMFLOW_TAG}/${ASSET}" \
             | tar -xz -C .cache/lmflow-sdk --strip-components=1
