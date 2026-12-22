@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.7.0)"
+        required: true
+      lmflow_tag:
+        description: "LMFlow native SDK release tag to build against"
+        required: false
+        default: "v0.7.0"
+
+permissions:
+  contents: write
+
+env:
+  LMFLOW_REPO: lmflow-ai/lmflow
+  LMFLOW_TAG: ${{ github.event.inputs.lmflow_tag || 'v0.7.0' }}
+  WHISPER_TAG: v1.9.6
+
+jobs:
+  build:
+    name: package · ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            plugin_file: liblmflow_whisper.so
+          - target: macos-arm64
+            os: macos-15
+            plugin_file: liblmflow_whisper.dylib
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install patchelf (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y patchelf
+
+      - name: Download whisper.cpp source (${{ env.WHISPER_TAG }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/whisper.cpp
+          curl -fsSL "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${WHISPER_TAG}.tar.gz" \
+            | tar -xz -C .cache/whisper.cpp --strip-components=1
+
+      - name: Download prebuilt LMFlow SDK (${{ env.LMFLOW_TAG }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASSET="lmflow-${LMFLOW_TAG}-${{ matrix.target }}.tar.gz"
+          mkdir -p .cache/lmflow-sdk
+          curl -fsSL "https://github.com/${LMFLOW_REPO}/releases/download/${LMFLOW_TAG}/${ASSET}" \
+            | tar -xz -C .cache/lmflow-sdk --strip-components=1
+          .cache/lmflow-sdk/bin/lmflow --version
+
+      - name: Configure, build, and test lmflow-whisper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/.cache/lmflow-sdk" \
+            -DWHISPER_SOURCE_DIR="$PWD/.cache/whisper.cpp"
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+
+      - name: Package relocatable plugin bundle and verify
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/package_plugin.py \
+            --kind shared_plugin \
+            --name lmflow-whisper \
+            --repo lmflow-ai/lmflow-whisper \
+            --tag "${RELEASE_TAG}" \
+            --target "${{ matrix.target }}" \
+            --plugin-binary "build/${{ matrix.plugin_file }}" \
+            --kernels "WavAudioSource,AudioVadGate,WhisperTranscribe,TranscriptSink" \
+            --out-dir dist
+          rm -rf .cache/whisper.cpp build
+          ARCHIVE=$(ls -1 dist/*.tar.gz | head -n 1)
+          python3 scripts/package_plugin.py \
+            --verify-archive "$ARCHIVE" \
+            --verify-cli ".cache/lmflow-sdk/bin/lmflow" \
+            --kernels "WavAudioSource,AudioVadGate,WhisperTranscribe,TranscriptSink"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+
+  publish:
+    name: publish GitHub Release & SHA256SUMS.txt
+    needs: [build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          LC_ALL=C sha256sum $(ls -1 *.tar.gz | sort) > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --clobber *.tar.gz SHA256SUMS.txt
+          else
+            gh release create "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "lmflow-whisper ${RELEASE_TAG}" \
+              --notes "Prebuilt Plugin ABI v3 / Core ABI v6 bundles for `lmflow-whisper` (whisper.cpp ${WHISPER_TAG} statically linked). Verified relocatable against LMFlow ${LMFLOW_TAG}." \
+              *.tar.gz SHA256SUMS.txt
+          fi
