@@ -108,6 +108,24 @@ Measured with [`benchmarks/run_benchmark.py`](benchmarks/run_benchmark.py) drivi
 
 > Note: `parallel_4x` shares a single resident `whisper_context` across 4 concurrent `whisper_state*` slots, achieving **2.0× end-to-end throughput speedup** while trading extra per-slot decoder state memory (`~92 MB` per concurrent slot) — an exact illustration of tuning `max_in_flight` vs peak RSS via `lmflow run --json --trace`.
 
+### Physical Android `arm64-v8a` Benchmark (8-Core ARMv9 Mobile CPU)
+
+Measured on a physical Android `arm64-v8a` mobile device (8-core ARMv9 CPU `4x2.6 GHz + 4x2.0 GHz`, `asimdhp`/`asimddp`/`i8mm`) statically linking prebuilt `lmflow-v0.7.0-android-arm64` + `whisper.cpp v1.9.6` (compiled with NDK r27c `-march=armv8.2-a+fp16+dotprod+i8mm`):
+
+- `whisper_plugin_test`: **ALL PASSED** on-device.
+- Real speech transcription (`jfk.wav x 3 = 33.8 s`, Silero VAD `v6.2.0` GGML gating 12 voiced segments, exact JFK transcript):
+
+| Whisper Model | Profile (`max_in_flight x n_threads`) | Wall Time | Wall RTF | Peak RSS (`VmHWM`) |
+| --- | --- | ---: | ---: | ---: |
+| `ggml-tiny.en-q5_1.bin` (31 MB Q5_1) | `serial_1x_4t` (`1 x 4`) | 11,879.4 ms | **0.351x** (2.85x real-time) | **179.7 MB** |
+| `ggml-tiny.en-q5_1.bin` (31 MB Q5_1) | `parallel_2x_2t` (`2 x 2`) | 11,200.0 ms | **0.331x** (3.02x real-time) | 283.2 MB |
+| `ggml-tiny.en-q5_1.bin` (31 MB Q5_1) | `parallel_4x_1t` (`4 x 1`) | **10,953.6 ms** | **0.324x** (3.09x real-time) | 487.9 MB |
+| `ggml-tiny.en.bin` (75 MB FP16) | `serial_1x_4t` (`1 x 4`) | 13,941.7 ms | **0.412x** (2.43x real-time) | **221.8 MB** |
+| `ggml-tiny.en.bin` (75 MB FP16) | `parallel_2x_2t` (`2 x 2`) | 13,113.0 ms | **0.388x** (2.58x real-time) | 324.6 MB |
+| `ggml-tiny.en.bin` (75 MB FP16) | `parallel_4x_1t` (`4 x 1`) | **12,818.8 ms** | **0.379x** (2.64x real-time) | 533.8 MB |
+
+> On big.LITTLE mobile SoCs (`4x2.6 GHz + 4x2.0 GHz`), keeping total active Whisper threads `<= 4` (matching the performance cluster) beats 8-thread oversubscription (`parallel_2x_4t`: 0.371x RTF vs `parallel_4x_1t`: 0.324x RTF), while `serial_1x_4t` delivers **2.85x real-time** within **180 MB** peak RSS.
+
 ### Reproduce Locally
 ```bash
 python3 benchmarks/run_benchmark.py \
