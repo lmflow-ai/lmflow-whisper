@@ -1,0 +1,79 @@
+# Real-time or file-based FFmpeg audio -> Silero VAD -> Whisper transcription.
+# Requires LMFlow built with FFmpeg plugins (e.g., lmflow-v0.7.0-linux-x86_64-ffmpeg.tar.gz).
+# Replace AudioFileRead with AudioCapture (device: "default") for live microphone input.
+#
+# Run:
+#   LMFLOW_KERNEL_PATH=./build lmflow run pipelines/ffmpeg_audio_transcribe.yaml \
+#     --json --trace /tmp/ffmpeg-whisper.json --diag-dot /tmp/ffmpeg-whisper.dot -- \
+#     audio_path=/path/to/recording.mp3 \
+#     vad_model_path=/path/to/silero-v6.2.0-ggml.bin \
+#     whisper_model_path=/path/to/ggml-tiny.en.bin \
+#     output_path=/tmp/transcripts.jsonl
+
+executors:
+  - name: infer_pool
+    type: ThreadPoolExecutor
+    num_threads: 2
+
+nodes:
+  - name: reader
+    kernel: AudioFileRead
+    output_ports: [raw_audio]
+    options:
+      path: "${audio_path}"
+      sample_rate: 16000
+      channels: 1
+      frame_samples: 4000
+
+  - name: vad
+    kernel: AudioVadGate
+    input_ports: [raw_audio]
+    output_ports: [vad_speech]
+    input_queues:
+      packets: 32
+    on_error: skip
+    options:
+      vad_backend: silero
+      vad_model_path: "${vad_model_path}"
+      mode: gate
+      threshold: 0.50
+      min_speech_ms: 250
+      min_silence_ms: 300
+      speech_pad_ms: 150
+
+  - name: vad_router
+    type: route
+    input_ports: [vad_speech]
+    output_ports: [routed_speech, routed_silence]
+    mode: first
+    unmatched: routed_silence
+    routes:
+      - to: routed_speech
+        when:
+          metadata: vad_confidence
+          op: gte
+          value: 0.50
+
+  - name: transcriber
+    kernel: WhisperTranscribe
+    executor: infer_pool
+    input_ports: [routed_speech]
+    output_ports: [transcript]
+    input_queues:
+      packets: 16
+    on_error: skip
+    options:
+      model_path: "${whisper_model_path}"
+      language: en
+      n_threads: 4
+      output_format: json
+
+  - name: transcript_sink
+    kernel: TranscriptSink
+    input_ports: [transcript]
+    options:
+      output_path: "${output_path}"
+
+  - name: silence_sink
+    kernel: SinkKernel
+    input_ports: [routed_silence]

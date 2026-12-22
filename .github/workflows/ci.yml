@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      lmflow_tag:
+        description: "LMFlow release tag to download the prebuilt SDK from"
+        required: false
+        default: "v0.7.0"
+
+permissions:
+  contents: read
+
+env:
+  LMFLOW_REPO: lmflow-ai/lmflow
+  LMFLOW_TAG: ${{ github.event.inputs.lmflow_tag || 'v0.7.0' }}
+  WHISPER_TAG: v1.9.6
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64 (LMFlow SDK + whisper.cpp)
+            os: ubuntu-24.04
+            lmflow_asset: lmflow-${LMFLOW_TAG}-linux-x86_64.tar.gz
+          - name: macos-arm64 (LMFlow SDK + whisper.cpp)
+            os: macos-15
+            lmflow_asset: lmflow-${LMFLOW_TAG}-macos-arm64.tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache whisper.cpp source archive
+        id: cache-whisper
+        uses: actions/cache@v4
+        with:
+          path: .cache/whisper.cpp
+          key: whisper-cpp-${{ env.WHISPER_TAG }}
+
+      - name: Download whisper.cpp source
+        if: steps.cache-whisper.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/whisper.cpp
+          curl -fsSL "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${WHISPER_TAG}.tar.gz" \
+            | tar -xz -C .cache/whisper.cpp --strip-components=1
+
+      - name: Download prebuilt LMFlow SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASSET="${{ matrix.lmflow_asset }}"
+          ASSET="${ASSET//\${LMFLOW_TAG}/${LMFLOW_TAG}}"
+          mkdir -p .cache/lmflow-sdk
+          curl -fsSL "https://github.com/${LMFLOW_REPO}/releases/download/${LMFLOW_TAG}/${ASSET}" \
+            | tar -xz -C .cache/lmflow-sdk --strip-components=1
+          .cache/lmflow-sdk/bin/lmflow --version
+
+      - name: Configure and build plugin + C++ tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/.cache/lmflow-sdk" \
+            -DWHISPER_SOURCE_DIR="$PWD/.cache/whisper.cpp"
+          cmake --build build --parallel
+
+      - name: Run KernelRunner + Graph::Reset() + CLI contract & pipeline CTests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir build --output-on-failure
+
+      - name: Run reproducible --trace / --diag-dot benchmark smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 benchmarks/run_benchmark.py \
+            --cli "$PWD/.cache/lmflow-sdk/bin/lmflow" \
+            --plugin-dir "$PWD/build" \
+            --yaml pipelines/streaming_transcribe.yaml \
+            --wav .cache/whisper.cpp/samples/jfk.wav \
+            --whisper-model .cache/whisper.cpp/models/for-tests-ggml-tiny.en.bin \
+            --vad-model .cache/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin \
+            --out-dir build/bench_out \
+            --repeat 2 \
+            --max-tokens 32

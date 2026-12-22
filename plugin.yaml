@@ -1,0 +1,28 @@
+name: lmflow-whisper
+version: 0.7.0
+abi:
+  core: 6
+  plugin: 3
+description: Out-of-tree Whisper.cpp + Silero/Energy VAD streaming audio transcription plugin for LMFlow
+license: Apache-2.0
+kernels:
+  - name: WavAudioSource
+    description: Pure C++17 RIFF/WAV (PCM16/F32) streaming audio source emitting LMFlow F32 [frames, channels] buffers with audio.sample_rate/audio.channels metadata.
+    outputs:
+      audio: Buffer
+  - name: AudioVadGate
+    description: Streaming Voice Activity Detection kernel supporting native GGML Silero VAD (via whisper.cpp) and zero-model energy VAD in gate (utterance segmentation + EndRun flush) or annotate (type:route metadata) modes.
+    inputs:
+      audio: Buffer
+    outputs:
+      speech: Buffer
+  - name: WhisperTranscribe
+    description: Thread-safe whisper.cpp transcription kernel loading GGML/GGUF weights once in Initialize and keeping them resident across Graph::Reset() with a whisper_state pool for max_in_flight concurrency.
+    inputs:
+      speech: Buffer
+    outputs:
+      transcript: Str
+  - name: TranscriptSink
+    description: Writes timestamped JSONL or plain-text transcripts to disk and records transcript.written counters.
+    inputs:
+      transcript: Str
