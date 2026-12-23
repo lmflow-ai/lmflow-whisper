@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.7.0)"
+        description: "Release tag to build and publish (e.g. v0.7.2)"
         required: true
       lmflow_tag:
         description: "LMFlow native SDK release tag to build against"
@@ -118,21 +118,155 @@ jobs:
             --plugin-binary "build/${{ matrix.plugin_file }}" \
             --kernels "WavAudioSource,AudioVadGate,WhisperTranscribe,TranscriptSink" \
             --out-dir dist
-          rm -rf .cache/whisper.cpp build
+          mv .cache/whisper.cpp .cache/whisper.cpp.hidden
+          rm -rf build
           ARCHIVE=$(ls -1 dist/*.tar.gz | head -n 1)
           python3 scripts/package_plugin.py \
             --verify-archive "$ARCHIVE" \
             --verify-cli ".cache/lmflow-sdk/bin/lmflow" \
             --kernels "WavAudioSource,AudioVadGate,WhisperTranscribe,TranscriptSink"
+          mv .cache/whisper.cpp.hidden .cache/whisper.cpp
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.target }}
           path: dist/*.tar.gz
 
+  build-windows-x86_64:
+    name: package · windows-x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache whisper.cpp source (${{ env.WHISPER_TAG }})
+        id: cache-whisper
+        uses: actions/cache@v4
+        with:
+          path: .cache/whisper.cpp
+          key: whisper-cpp-win-${{ env.WHISPER_TAG }}
+
+      - name: Download whisper.cpp source (${{ env.WHISPER_TAG }})
+        if: steps.cache-whisper.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path .cache/whisper.cpp | Out-Null
+          curl.exe -fsSL --retry 5 --retry-delay 3 `
+            "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${env:WHISPER_TAG}.tar.gz" `
+            -o .cache/whisper.tar.gz
+          python -c "import tarfile, pathlib, shutil; tf=tarfile.open('.cache/whisper.tar.gz','r:gz'); tf.extractall('.cache/whisper-extract'); tf.close(); top=next(pathlib.Path('.cache/whisper-extract').iterdir()); shutil.copytree(top, '.cache/whisper.cpp', dirs_exist_ok=True); shutil.rmtree('.cache/whisper-extract')"
+          Remove-Item -Force .cache/whisper.tar.gz
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache LMFlow Windows SDK (${{ env.LMFLOW_TAG }})
+        id: cache-lmflow-sdk
+        uses: actions/cache@v4
+        with:
+          path: .cache/lmflow-sdk
+          key: lmflow-sdk-windows-x86_64-${{ env.LMFLOW_TAG }}
+
+      - name: Install Rust toolchain (if building LMFlow SDK from source)
+        if: steps.cache-lmflow-sdk.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Acquire LMFlow Windows SDK (${{ env.LMFLOW_TAG }})
+        if: steps.cache-lmflow-sdk.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          SDK_REPO: ${{ env.LMFLOW_REPO }}
+          SDK_TAG: ${{ env.LMFLOW_TAG }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path .cache/lmflow-sdk | Out-Null
+          $asset = "lmflow-$env:SDK_TAG-windows-x86_64.zip"
+          $url = "https://github.com/$env:SDK_REPO/releases/download/$env:SDK_TAG/$asset"
+          Write-Host "Checking prebuilt Windows SDK at $url ..."
+          $PSNativeCommandUseErrorActionPreference = $false
+          & curl.exe -fsSL --retry 3 --retry-delay 2 -o .cache/lmflow-sdk.zip $url 2>$null
+          if ($LASTEXITCODE -eq 0 -and (Test-Path .cache/lmflow-sdk.zip)) {
+            $PSNativeCommandUseErrorActionPreference = $true
+            Expand-Archive -Path .cache/lmflow-sdk.zip -DestinationPath .cache/lmflow-sdk-extract -Force
+            $top = Get-ChildItem .cache/lmflow-sdk-extract -Directory | Select-Object -First 1
+            if ($top) {
+              Copy-Item -Path "$($top.FullName)\*" -Destination .cache/lmflow-sdk -Recurse -Force
+            } else {
+              Copy-Item -Path ".cache/lmflow-sdk-extract\*" -Destination .cache/lmflow-sdk -Recurse -Force
+            }
+            Remove-Item -Recurse -Force .cache/lmflow-sdk.zip, .cache/lmflow-sdk-extract
+          } else {
+            Write-Host "Prebuilt Windows SDK not yet published for $env:SDK_TAG; building from tag source..."
+            Remove-Item -Force -ErrorAction SilentlyContinue .cache/lmflow-sdk.zip
+            $PSNativeCommandUseErrorActionPreference = $true
+            git clone --depth 1 --branch $env:SDK_TAG "https://github.com/$env:SDK_REPO.git" .cache/lmflow-src
+            cmake -S .cache/lmflow-src -B .cache/lmflow-build -A x64 `
+              -DLMFLOW_BUILD_TESTS=OFF `
+              -DLMFLOW_BUILD_CLI=ON `
+              -DLMFLOW_BUILD_FFMPEG_PLUGINS=OFF `
+              -DLMFLOW_BUILD_SHARED_LIBS=ON
+            cmake --build .cache/lmflow-build --config Release --parallel
+            cmake --install .cache/lmflow-build --config Release --prefix "$PWD\.cache\lmflow-sdk"
+            Remove-Item -Recurse -Force .cache/lmflow-src, .cache/lmflow-build
+          }
+          $PSNativeCommandUseErrorActionPreference = $true
+          & .cache/lmflow-sdk/bin/lmflow.exe --version
+
+      - name: Configure, build, and test portable lmflow-whisper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pyExe = (Get-Command python).Source
+          cmake -S . -B build -A x64 `
+            -DCMAKE_PREFIX_PATH="$PWD\.cache\lmflow-sdk" `
+            -DWHISPER_SOURCE_DIR="$PWD\.cache\whisper.cpp" `
+            -DPython3_EXECUTABLE="$pyExe" `
+            -DGGML_NATIVE=OFF `
+            -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON `
+            -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF -DGGML_AVX_VNNI=OFF
+          cmake --build build --config Release --parallel
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package relocatable plugin bundle and verify
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/package_plugin.py `
+            --kind shared_plugin `
+            --name lmflow-whisper `
+            --repo lmflow-ai/lmflow-whisper `
+            --tag "$env:RELEASE_TAG" `
+            --target windows-x86_64 `
+            --plugin-binary "build/Release/lmflow_whisper.dll" `
+            --kernels "WavAudioSource,AudioVadGate,WhisperTranscribe,TranscriptSink" `
+            --out-dir dist
+          Move-Item .cache/whisper.cpp .cache/whisper.cpp.hidden
+          Remove-Item -Recurse -Force build
+          $archive = (Get-ChildItem dist/*.zip | Select-Object -First 1).FullName
+          python scripts/package_plugin.py `
+            --verify-archive "$archive" `
+            --verify-cli "$PWD\.cache\lmflow-sdk\bin\lmflow.exe" `
+            --kernels "WavAudioSource,AudioVadGate,WhisperTranscribe,TranscriptSink"
+          Move-Item .cache/whisper.cpp.hidden .cache/whisper.cpp
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-x86_64
+          path: dist/*.zip
+
   publish:
     name: publish GitHub Release & SHA256SUMS.txt
-    needs: [build]
+    needs: [build, build-windows-x86_64]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -147,15 +281,17 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          LC_ALL=C sha256sum $(ls -1 *.tar.gz | sort) > SHA256SUMS.txt
+          shopt -s nullglob
+          ASSETS=( *.tar.gz *.zip )
+          LC_ALL=C sha256sum $(printf '%s\n' "${ASSETS[@]}" | sort) > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
           if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --clobber *.tar.gz SHA256SUMS.txt
+            gh release upload "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --clobber "${ASSETS[@]}" SHA256SUMS.txt
           else
             gh release create "${RELEASE_TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "lmflow-whisper ${RELEASE_TAG}" \
-              --notes "Prebuilt Plugin ABI v3 / Core ABI v6 bundles for `lmflow-whisper` (whisper.cpp ${WHISPER_TAG} statically linked). Verified relocatable against LMFlow ${LMFLOW_TAG}." \
-              *.tar.gz SHA256SUMS.txt
+              --notes "Prebuilt Plugin ABI v3 / Core ABI v6 bundles for lmflow-whisper (whisper.cpp ${WHISPER_TAG} statically linked; linux-x86_64, linux-aarch64, macos-arm64, windows-x86_64). Verified relocatable against LMFlow ${LMFLOW_TAG}." \
+              "${ASSETS[@]}" SHA256SUMS.txt
           fi

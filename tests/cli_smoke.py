@@ -39,16 +39,16 @@ def test_pipeline(
     env = dict(os.environ, LMFLOW_KERNEL_PATH=plugin_dir)
 
     kv_args = [
-        f"wav_path={wav_path}",
+        f"wav_path={pathlib.Path(wav_path).as_posix()}",
         "chunk_ms=250",
         "repeat=1",
         "silence_between_ms=0",
         "inject_corrupt_chunk=2",
         "vad_backend=silero",
-        f"vad_model_path={vad_model}",
+        f"vad_model_path={pathlib.Path(vad_model).as_posix()}",
         "vad_threshold=0.50",
         "vad_route_threshold=0.50",
-        f"whisper_model_path={whisper_model}",
+        f"whisper_model_path={pathlib.Path(whisper_model).as_posix()}",
         "whisper_language=en",
         "whisper_threads=2",
         "whisper_max_tokens=32",
@@ -56,7 +56,7 @@ def test_pipeline(
         "infer_pool_threads=2",
         "queue_capacity=32",
         "fail_on_corrupt=true",
-        f"output_path={jsonl_path}",
+        f"output_path={jsonl_path.as_posix()}",
     ]
 
     subprocess.run(
