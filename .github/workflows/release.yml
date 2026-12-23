@@ -47,21 +47,37 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y patchelf
 
+      - name: Cache whisper.cpp source (${{ env.WHISPER_TAG }})
+        id: cache-whisper
+        uses: actions/cache@v4
+        with:
+          path: .cache/whisper.cpp
+          key: whisper-cpp-${{ env.WHISPER_TAG }}
+
       - name: Download whisper.cpp source (${{ env.WHISPER_TAG }})
+        if: steps.cache-whisper.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .cache/whisper.cpp
-          curl -fsSL "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${WHISPER_TAG}.tar.gz" \
+          curl -fsSL --retry 5 --retry-delay 3 "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${WHISPER_TAG}.tar.gz" \
             | tar -xz -C .cache/whisper.cpp --strip-components=1
 
+      - name: Cache prebuilt LMFlow SDK (${{ env.LMFLOW_TAG }})
+        id: cache-lmflow-sdk
+        uses: actions/cache@v4
+        with:
+          path: .cache/lmflow-sdk
+          key: lmflow-sdk-${{ matrix.target }}-${{ env.LMFLOW_TAG }}
+
       - name: Download prebuilt LMFlow SDK (${{ env.LMFLOW_TAG }})
+        if: steps.cache-lmflow-sdk.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           ASSET="lmflow-${LMFLOW_TAG}-${{ matrix.target }}.tar.gz"
           mkdir -p .cache/lmflow-sdk
-          curl -fsSL "https://github.com/${LMFLOW_REPO}/releases/download/${LMFLOW_TAG}/${ASSET}" \
+          curl -fsSL --retry 5 --retry-delay 3 "https://github.com/${LMFLOW_REPO}/releases/download/${LMFLOW_TAG}/${ASSET}" \
             | tar -xz -C .cache/lmflow-sdk --strip-components=1
           .cache/lmflow-sdk/bin/lmflow --version
 
