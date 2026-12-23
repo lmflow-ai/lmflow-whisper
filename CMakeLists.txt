@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(lmflow_whisper VERSION 0.7.0 LANGUAGES C CXX)
+project(lmflow_whisper VERSION 0.7.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,6 +66,8 @@ target_link_libraries(lmflow_whisper_static PUBLIC
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
   target_compile_options(lmflow_whisper_static PRIVATE -Wall -Wextra -Werror)
+elseif(MSVC)
+  target_compile_definitions(lmflow_whisper_static PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
 endif()
 
 # 2. Out-of-tree Plugin ABI v3 dynamic plugin (.so/.dylib/.dll) usable by CLI and Python.
@@ -81,6 +83,8 @@ target_link_libraries(lmflow_whisper PRIVATE
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
   target_compile_options(lmflow_whisper PRIVATE -Wall -Wextra -Werror)
+elseif(MSVC)
+  target_compile_definitions(lmflow_whisper PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
 endif()
 # Seal plugin DSO exports to the 3 Plugin ABI v3 entry points so internal ggml/whisper
 # symbols cannot collide when loaded alongside lmflow-llama or other GGML plugins.
@@ -117,6 +121,8 @@ if(BUILD_TESTING)
   )
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     target_compile_options(whisper_plugin_test PRIVATE -Wall -Wextra -Werror)
+  elseif(MSVC)
+    target_compile_definitions(whisper_plugin_test PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
   endif()
   add_test(
     NAME whisper_plugin_test
