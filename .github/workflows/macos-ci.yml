@@ -1,0 +1,134 @@
+name: macos-ci
+
+# Apple checks are isolated from PR CI to avoid shared-runner capacity stalls.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '47 19 * * *'
+  workflow_dispatch:
+    inputs:
+      lmflow_tag:
+        description: "LMFlow release tag to download the prebuilt SDK from"
+        required: false
+        default: "v0.9.0"
+
+permissions:
+  contents: read
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LMFLOW_REPO: lmflow-ai/lmflow
+  LMFLOW_TAG: ${{ github.event.inputs.lmflow_tag || 'v0.9.0' }}
+  WHISPER_TAG: v1.9.6
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64 (LMFlow SDK + whisper.cpp)
+            os: macos-15
+            lmflow_platform: macos-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache whisper.cpp source archive
+        id: cache-whisper
+        uses: actions/cache@v4
+        with:
+          path: .cache/whisper.cpp
+          key: whisper-cpp-${{ env.WHISPER_TAG }}
+
+      - name: Download whisper.cpp source
+        if: steps.cache-whisper.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/whisper.cpp
+          curl -fsSL "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${WHISPER_TAG}.tar.gz" \
+            | tar -xz -C .cache/whisper.cpp --strip-components=1
+
+      - name: Cache prebuilt LMFlow SDK
+        id: cache-lmflow-sdk
+        uses: actions/cache@v4
+        with:
+          path: .cache/lmflow-sdk
+          key: lmflow-sdk-${{ matrix.lmflow_platform }}-${{ env.LMFLOW_TAG }}
+
+      - name: Download prebuilt LMFlow SDK
+        if: steps.cache-lmflow-sdk.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASSET="lmflow-${LMFLOW_TAG}-${{ matrix.lmflow_platform }}.tar.gz"
+          mkdir -p .cache/lmflow-sdk
+          curl -fsSL --retry 5 --retry-delay 3 "https://github.com/${LMFLOW_REPO}/releases/download/${LMFLOW_TAG}/${ASSET}" \
+            | tar -xz -C .cache/lmflow-sdk --strip-components=1
+          .cache/lmflow-sdk/bin/lmflow --version
+
+      - name: Configure and build portable plugin + C++ tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            EXTRA_ARGS+=(
+              -DGGML_NATIVE=OFF
+              -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+              -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF -DGGML_AVX_VNNI=OFF
+            )
+          else
+            EXTRA_ARGS+=(-DGGML_NATIVE=OFF)
+          fi
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/.cache/lmflow-sdk" \
+            -DWHISPER_SOURCE_DIR="$PWD/.cache/whisper.cpp" \
+            "${EXTRA_ARGS[@]}"
+          cmake --build build --parallel
+
+      - name: Verify sealed Plugin ABI v3 symbol exports (zero ggml/whisper leaks)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            EXPORTS=$(nm -D --defined-only build/liblmflow_whisper.so | awk '{print $3}' | sort)
+          else
+            EXPORTS=$(nm -gU build/liblmflow_whisper.dylib | awk '{print $3}' | sed 's/^_//' | sort)
+          fi
+          echo "$EXPORTS"
+          COUNT=$(echo "$EXPORTS" | wc -l | tr -d ' ')
+          test "$COUNT" -eq 3
+
+      - name: Run KernelRunner + Graph::Reset() + CLI contract & pipeline CTests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir build --output-on-failure
+
+      - name: Run reproducible --trace / --diag-dot benchmark smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 benchmarks/run_benchmark.py \
+            --cli "$PWD/.cache/lmflow-sdk/bin/lmflow" \
+            --plugin-dir "$PWD/build" \
+            --yaml pipelines/streaming_transcribe.yaml \
+            --wav .cache/whisper.cpp/samples/jfk.wav \
+            --whisper-model .cache/whisper.cpp/models/for-tests-ggml-tiny.en.bin \
+            --vad-model .cache/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin \
+            --out-dir build/bench_out \
+            --repeat 2 \
+            --max-tokens 32
