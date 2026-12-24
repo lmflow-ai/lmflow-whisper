@@ -1,5 +1,10 @@
 # lmflow-whisper
 
+[![Release](https://img.shields.io/github/v/release/lmflow-ai/lmflow-whisper?style=flat-square&color=14b8a6)](https://github.com/lmflow-ai/lmflow-whisper/releases)
+[![CI](https://github.com/lmflow-ai/lmflow-whisper/actions/workflows/ci.yml/badge.svg)](https://github.com/lmflow-ai/lmflow-whisper/actions/workflows/ci.yml)
+[![ABI](https://img.shields.io/badge/ABI-Core%20v6%20%C2%B7%20Plugin%20v3-0f172a?style=flat-square)](https://github.com/lmflow-ai/lmflow/blob/main/docs/kernel-plugins.md)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
+
 Out-of-tree **Plugin ABI v3** streaming audio AI plugin for [LMFlow](https://github.com/lmflow-ai/lmflow), combining native GGML **Silero VAD** (or zero-model energy VAD) with **[whisper.cpp](https://github.com/ggml-org/whisper.cpp)** speech transcription.
 
 - **Zero ABI changes**: builds directly against any prebuilt **LMFlow `v0.7.0+` SDK** (Core ABI v6 / Plugin ABI v3) via `find_package(lmflow CONFIG REQUIRED)` and `lmflow_add_plugin()`.
@@ -55,13 +60,29 @@ All audio kernels follow LMFlow's built-in FFmpeg audio buffer layout:
 
 ---
 
-## Quick Start (Prebuilt LMFlow SDK)
+## Prebuilt Releases & Quick Install
+
+Prebuilt SHA-256 verified bundles are published on [GitHub Releases](https://github.com/lmflow-ai/lmflow-whisper/releases) for **4 desktop & edge platforms**:
+
+| Target | Artifact | Format |
+| --- | --- | --- |
+| `linux-x86_64` | `lmflow-whisper-<tag>-linux-x86_64.tar.gz` | Shared plugin (`liblmflow_whisper.so`) |
+| `linux-aarch64` | `lmflow-whisper-<tag>-linux-aarch64.tar.gz` | Shared plugin (`liblmflow_whisper.so`) |
+| `macos-arm64` | `lmflow-whisper-<tag>-macos-arm64.tar.gz` | Shared plugin (`liblmflow_whisper.dylib`) |
+| `windows-x86_64` | `lmflow-whisper-<tag>-windows-x86_64.zip` | Shared plugin (`lmflow_whisper.dll`) |
 
 ```bash
-# 1. Download a prebuilt LMFlow v0.7.0+ SDK tarball
-curl -fsSL https://github.com/lmflow-ai/lmflow/releases/download/v0.7.0/lmflow-v0.7.0-linux-x86_64.tar.gz \
+lmflow plugin install lmflow-whisper
+lmflow kernels --json --contracts | grep WhisperTranscribe
+```
+
+## Build from Source (Prebuilt LMFlow SDK)
+
+```bash
+# 1. Download a prebuilt LMFlow v0.9.0+ SDK tarball (or install via install.sh)
+curl -fsSL https://github.com/lmflow-ai/lmflow/releases/download/v0.9.0/lmflow-v0.9.0-linux-x86_64.tar.gz \
   | tar -xz -C /tmp
-SDK_DIR=/tmp/lmflow-v0.7.0-linux-x86_64
+SDK_DIR=/tmp/lmflow-v0.9.0-linux-x86_64
 
 # 2. Configure & build (automatically fetches whisper.cpp v1.9.6 or pass -DWHISPER_SOURCE_DIR=...)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$SDK_DIR"
@@ -93,7 +114,7 @@ LMFLOW_KERNEL_PATH=./build "$SDK_DIR/bin/lmflow" run pipelines/streaming_transcr
   infer_concurrency=1 infer_pool_threads=1 queue_capacity=32 fail_on_corrupt=true
 ```
 
-For live microphone or compressed audio files (`.mp3`, `.m4a`, `.ogg`, `.flac`) using LMFlow's FFmpeg build (`lmflow-v0.7.0-*-ffmpeg.tar.gz`), see [`pipelines/ffmpeg_audio_transcribe.yaml`](pipelines/ffmpeg_audio_transcribe.yaml).
+For live microphone or compressed audio files (`.mp3`, `.m4a`, `.ogg`, `.flac`) using LMFlow's FFmpeg build (`lmflow-v0.9.0-*-ffmpeg.tar.gz`), see [`pipelines/ffmpeg_audio_transcribe.yaml`](pipelines/ffmpeg_audio_transcribe.yaml).
 
 ---
 
