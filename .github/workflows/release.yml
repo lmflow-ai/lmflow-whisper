@@ -12,14 +12,14 @@ on:
       lmflow_tag:
         description: "LMFlow native SDK release tag to build against"
         required: false
-        default: "v0.9.0"
+        default: "v0.10.0"
 
 permissions:
   contents: write
 
 env:
   LMFLOW_REPO: lmflow-ai/lmflow
-  LMFLOW_TAG: ${{ github.event.inputs.lmflow_tag || 'v0.9.0' }}
+  LMFLOW_TAG: ${{ github.event.inputs.lmflow_tag || 'v0.10.0' }}
   WHISPER_TAG: v1.9.6
 
 jobs:

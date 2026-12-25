@@ -9,15 +9,21 @@ on:
       lmflow_tag:
         description: "LMFlow release tag to download the prebuilt SDK from"
         required: false
-        default: "v0.9.0"
+        default: "v0.10.0"
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   LMFLOW_REPO: lmflow-ai/lmflow
-  LMFLOW_TAG: ${{ github.event.inputs.lmflow_tag || 'v0.9.0' }}
+  LMFLOW_TAG: ${{ github.event.inputs.lmflow_tag || 'v0.10.0' }}
   WHISPER_TAG: v1.9.6
+  PLUGIN_KERNELS: "WavAudioSource,AudioVadGate,WhisperTranscribe,TranscriptSink"
+  CI_PACKAGE_TAG: "v0.0.0-ci"
 
 jobs:
   build-and-test:
@@ -30,9 +36,15 @@ jobs:
           - name: linux-x86_64 (LMFlow SDK + whisper.cpp)
             os: ubuntu-24.04
             lmflow_platform: linux-x86_64
+          - name: linux-aarch64 (LMFlow SDK + whisper.cpp)
+            os: ubuntu-24.04-arm
+            lmflow_platform: linux-aarch64
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install patchelf (Linux)
+        run: sudo apt-get update && sudo apt-get install -y patchelf
 
       - name: Cache whisper.cpp source archive
         id: cache-whisper
@@ -47,7 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .cache/whisper.cpp
-          curl -fsSL "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${WHISPER_TAG}.tar.gz" \
+          curl -fsSL --retry 5 --retry-delay 3 "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${WHISPER_TAG}.tar.gz" \
             | tar -xz -C .cache/whisper.cpp --strip-components=1
 
       - name: Cache prebuilt LMFlow SDK
@@ -73,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           EXTRA_ARGS=()
-          if [ "${RUNNER_OS}" = "Linux" ]; then
+          if [ "${{ matrix.lmflow_platform }}" = "linux-x86_64" ]; then
             EXTRA_ARGS+=(
               -DGGML_NATIVE=OFF
               -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
@@ -93,11 +105,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${RUNNER_OS}" = "Linux" ]; then
-            EXPORTS=$(nm -D --defined-only build/liblmflow_whisper.so | awk '{print $3}' | sort)
-          else
-            EXPORTS=$(nm -gU build/liblmflow_whisper.dylib | awk '{print $3}' | sed 's/^_//' | sort)
-          fi
+          EXPORTS=$(nm -D --defined-only build/liblmflow_whisper.so | awk '{print $3}' | sort)
           echo "$EXPORTS"
           COUNT=$(echo "$EXPORTS" | wc -l | tr -d ' ')
           test "$COUNT" -eq 3
@@ -122,3 +130,151 @@ jobs:
             --out-dir build/bench_out \
             --repeat 2 \
             --max-tokens 32
+
+      - name: Package relocatable plugin bundle and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'if [ -d .cache/whisper.cpp.hidden ]; then mv .cache/whisper.cpp.hidden .cache/whisper.cpp; fi' EXIT
+          python3 scripts/package_plugin.py \
+            --kind shared_plugin \
+            --name lmflow-whisper \
+            --repo lmflow-ai/lmflow-whisper \
+            --tag "${CI_PACKAGE_TAG}" \
+            --target "${{ matrix.lmflow_platform }}" \
+            --plugin-binary "build/liblmflow_whisper.so" \
+            --kernels "${PLUGIN_KERNELS}" \
+            --out-dir dist
+          mv .cache/whisper.cpp .cache/whisper.cpp.hidden
+          rm -rf build
+          ARCHIVE=$(ls -1 dist/*.tar.gz | head -n 1)
+          python3 scripts/package_plugin.py \
+            --verify-archive "$ARCHIVE" \
+            --verify-cli ".cache/lmflow-sdk/bin/lmflow" \
+            --kernels "${PLUGIN_KERNELS}"
+
+  build-windows-x86_64:
+    name: windows-x86_64 (LMFlow SDK + whisper.cpp)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache whisper.cpp source (${{ env.WHISPER_TAG }})
+        id: cache-whisper
+        uses: actions/cache@v4
+        with:
+          path: .cache/whisper.cpp
+          key: whisper-cpp-win-${{ env.WHISPER_TAG }}
+
+      - name: Download whisper.cpp source (${{ env.WHISPER_TAG }})
+        if: steps.cache-whisper.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path .cache/whisper.cpp | Out-Null
+          curl.exe -fsSL --retry 5 --retry-delay 3 `
+            "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/${env:WHISPER_TAG}.tar.gz" `
+            -o .cache/whisper.tar.gz
+          python -c "import tarfile, pathlib, shutil; tf=tarfile.open('.cache/whisper.tar.gz','r:gz'); tf.extractall('.cache/whisper-extract'); tf.close(); top=next(pathlib.Path('.cache/whisper-extract').iterdir()); shutil.copytree(top, '.cache/whisper.cpp', dirs_exist_ok=True); shutil.rmtree('.cache/whisper-extract')"
+          Remove-Item -Force .cache/whisper.tar.gz
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache LMFlow Windows SDK (${{ env.LMFLOW_TAG }})
+        id: cache-lmflow-sdk
+        uses: actions/cache@v4
+        with:
+          path: .cache/lmflow-sdk
+          key: lmflow-sdk-windows-x86_64-${{ env.LMFLOW_TAG }}
+
+      - name: Acquire LMFlow Windows SDK (${{ env.LMFLOW_TAG }})
+        if: steps.cache-lmflow-sdk.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          SDK_REPO: ${{ env.LMFLOW_REPO }}
+          SDK_TAG: ${{ env.LMFLOW_TAG }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path .cache/lmflow-sdk | Out-Null
+          $asset = "lmflow-$env:SDK_TAG-windows-x86_64.zip"
+          $url = "https://github.com/$env:SDK_REPO/releases/download/$env:SDK_TAG/$asset"
+          Write-Host "Checking prebuilt Windows SDK at $url ..."
+          $PSNativeCommandUseErrorActionPreference = $false
+          & curl.exe -fsSL --retry 3 --retry-delay 2 -o .cache/lmflow-sdk.zip $url 2>$null
+          if ($LASTEXITCODE -eq 0 -and (Test-Path .cache/lmflow-sdk.zip)) {
+            $PSNativeCommandUseErrorActionPreference = $true
+            Expand-Archive -Path .cache/lmflow-sdk.zip -DestinationPath .cache/lmflow-sdk-extract -Force
+            $top = Get-ChildItem .cache/lmflow-sdk-extract -Directory | Select-Object -First 1
+            if ($top) {
+              Copy-Item -Path "$($top.FullName)\*" -Destination .cache/lmflow-sdk -Recurse -Force
+            } else {
+              Copy-Item -Path ".cache/lmflow-sdk-extract\*" -Destination .cache/lmflow-sdk -Recurse -Force
+            }
+            Remove-Item -Recurse -Force .cache/lmflow-sdk.zip, .cache/lmflow-sdk-extract
+          } else {
+            Write-Host "Prebuilt Windows SDK not yet published for $env:SDK_TAG; building from tag source..."
+            Remove-Item -Force -ErrorAction SilentlyContinue .cache/lmflow-sdk.zip
+            $PSNativeCommandUseErrorActionPreference = $true
+            git clone --depth 1 --branch $env:SDK_TAG "https://github.com/$env:SDK_REPO.git" .cache/lmflow-src
+            cmake -S .cache/lmflow-src -B .cache/lmflow-build -A x64 `
+              -DLMFLOW_BUILD_TESTS=OFF `
+              -DLMFLOW_BUILD_CLI=ON `
+              -DLMFLOW_BUILD_FFMPEG_PLUGINS=OFF `
+              -DLMFLOW_BUILD_SHARED_LIBS=ON
+            cmake --build .cache/lmflow-build --config Release --parallel
+            cmake --install .cache/lmflow-build --config Release --prefix "$PWD\.cache\lmflow-sdk"
+            Remove-Item -Recurse -Force .cache/lmflow-src, .cache/lmflow-build
+          }
+          $PSNativeCommandUseErrorActionPreference = $true
+          & .cache/lmflow-sdk/bin/lmflow.exe --version
+
+      - name: Configure, build, and test portable lmflow-whisper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pyExe = (Get-Command python).Source
+          cmake -S . -B build -A x64 `
+            -DCMAKE_PREFIX_PATH="$PWD\.cache\lmflow-sdk" `
+            -DWHISPER_SOURCE_DIR="$PWD\.cache\whisper.cpp" `
+            -DPython3_EXECUTABLE="$pyExe" `
+            -DGGML_NATIVE=OFF `
+            -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON `
+            -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF -DGGML_AVX_VNNI=OFF
+          cmake --build build --config Release --parallel
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package relocatable plugin bundle and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/package_plugin.py `
+            --kind shared_plugin `
+            --name lmflow-whisper `
+            --repo lmflow-ai/lmflow-whisper `
+            --tag "$env:CI_PACKAGE_TAG" `
+            --target windows-x86_64 `
+            --plugin-binary "build/Release/lmflow_whisper.dll" `
+            --kernels "$env:PLUGIN_KERNELS" `
+            --out-dir dist
+          try {
+            Move-Item .cache/whisper.cpp .cache/whisper.cpp.hidden
+            Remove-Item -Recurse -Force build
+            $archive = (Get-ChildItem dist/*.zip | Select-Object -First 1).FullName
+            python scripts/package_plugin.py `
+              --verify-archive "$archive" `
+              --verify-cli "$PWD\.cache\lmflow-sdk\bin\lmflow.exe" `
+              --kernels "$env:PLUGIN_KERNELS"
+          } finally {
+            if (Test-Path .cache/whisper.cpp.hidden) {
+              Move-Item .cache/whisper.cpp.hidden .cache/whisper.cpp
+            }
+          }
